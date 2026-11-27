@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#FFF6EC">
   <title>🎀 치이카와 합동 피클 비서실</title>
-  <meta name="description" content="피클들이 함께 쓰는 아기자기한 실시간 합동 비서실 — 출근 현황판, 포스트잇 보드, 한마디.">
+  <meta name="description" content="피클들이 함께 쓰는 아기자기한 실시간 합동 비서실 — 출근 현황판, 포스트잇 보드, 한마디, 부부 합동 가계부와 자산 관리.">
   <meta property="og:title" content="🎀 치이카와 합동 피클 비서실">
   <meta property="og:description" content="출근 현황판 · 포스트잇 · 한마디를 실시간으로 함께 쓰는 피클들의 아지트">
   <meta property="og:type" content="website">
@@ -48,9 +48,28 @@
       <button class="icon-btn" id="settingsBtn" type="button" aria-label="설정 열기" title="설정">⚙️</button>
     </div>
     </div>
+
+    <nav class="tabs-nav" id="tabsNav" aria-label="화면 이동">
+      <div class="tabs-inner">
+        <button class="tab-btn is-active" id="tabOffice" type="button" data-tab="office" aria-current="page">
+          <span class="tab-emoji" aria-hidden="true">🏠</span><span class="tab-label">비서실</span>
+        </button>
+        <button class="tab-btn" id="tabLedger" type="button" data-tab="ledger">
+          <span class="tab-emoji" aria-hidden="true">📒</span><span class="tab-label">가계부</span>
+        </button>
+        <button class="tab-btn" id="tabAssets" type="button" data-tab="assets">
+          <span class="tab-emoji" aria-hidden="true">💎</span><span class="tab-label">자산관리</span>
+        </button>
+        <button class="lock-chip" id="lockChip" type="button" title="방 잠금">
+          <span aria-hidden="true" id="lockChipIcon">🔓</span>
+          <span class="lock-chip-label" id="lockChipLabel">잠금</span>
+        </button>
+      </div>
+    </nav>
   </header>
 
   <main id="officeMain">
+    <div class="view" id="viewOffice">
     <section class="hero" aria-labelledby="heroTitle">
       <div class="hero-copy">
         <p class="hero-eyebrow">오늘도 사이좋게, 조금씩</p>
@@ -166,6 +185,179 @@
         <button class="primary-btn" id="copyInviteBtn" type="button">복사</button>
       </div>
     </section>
+    </div><!-- /#viewOffice -->
+
+    <!-- ───────────────── 가계부 ───────────────── -->
+    <div class="view" id="viewLedger" hidden>
+      <section class="finance-hero" aria-labelledby="ledgerViewTitle">
+        <div class="finance-hero-copy">
+          <p class="hero-eyebrow">우리 둘의 살림살이</p>
+          <h2 class="finance-title" id="ledgerViewTitle">📒 부부 합동 가계부</h2>
+          <p class="finance-desc">수입과 지출을 함께 적고, 이번 달 우리 집 살림을 한눈에 살펴봐요.</p>
+        </div>
+        <div class="month-picker" role="group" aria-label="월 선택">
+          <button class="month-nav" id="ledgerPrevMonth" type="button" aria-label="이전 달">◀</button>
+          <div class="month-label-wrap">
+            <strong id="ledgerMonthLabel">2026년 11월</strong>
+            <button class="month-today" id="ledgerTodayBtn" type="button" hidden>이번 달</button>
+          </div>
+          <button class="month-nav" id="ledgerNextMonth" type="button" aria-label="다음 달">▶</button>
+        </div>
+      </section>
+
+      <div class="summary-cards" id="ledgerSummary" aria-live="polite"></div>
+
+      <section class="panel finance-panel panel-breakdown" aria-labelledby="ledgerBreakdownTitle">
+        <div class="panel-head">
+          <div>
+            <h3 class="panel-title" id="ledgerBreakdownTitle"><span aria-hidden="true">🍰</span> 카테고리별 지출</h3>
+            <p class="panel-sub">이번 달 지출이 어디로 갔는지 모아 봤어요</p>
+          </div>
+        </div>
+        <div id="ledgerBreakdown"></div>
+      </section>
+
+      <div class="finance-layout">
+        <section class="panel finance-panel" aria-labelledby="ledgerFormTitle">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title" id="ledgerFormTitle"><span aria-hidden="true">✏️</span> 내역 적기</h3>
+              <p class="panel-sub">쓴 돈도, 들어온 돈도 차곡차곡</p>
+            </div>
+          </div>
+          <form class="finance-form" id="ledgerForm" autocomplete="off">
+            <div class="segmented" id="ledgerTypeToggle" role="group" aria-label="구분">
+              <button class="seg-btn is-active" type="button" data-type="expense" aria-pressed="true">💸 지출</button>
+              <button class="seg-btn" type="button" data-type="income" aria-pressed="false">💰 수입</button>
+            </div>
+            <div class="form-grid">
+              <label class="field compact">
+                <span>날짜</span>
+                <input id="ledgerDate" type="date">
+              </label>
+              <label class="field compact">
+                <span>카테고리</span>
+                <select id="ledgerCategory"></select>
+              </label>
+            </div>
+            <label class="field compact">
+              <span>금액</span>
+              <div class="amount-input">
+                <input id="ledgerAmount" type="text" inputmode="numeric" placeholder="0" autocomplete="off">
+                <span class="amount-unit">원</span>
+              </div>
+            </label>
+            <label class="field compact">
+              <span>내용</span>
+              <input id="ledgerMemo" type="text" maxlength="60" placeholder="예: 이마트 장보기" autocomplete="off">
+            </label>
+            <label class="field compact">
+              <span>작성자</span>
+              <input id="ledgerAuthor" type="text" maxlength="12" placeholder="누가 적었나요?" autocomplete="off">
+            </label>
+            <div class="row form-actions">
+              <button class="primary-btn" id="ledgerSaveBtn" type="submit">지출 기록하기</button>
+              <button class="ghost-btn" id="ledgerCancelEdit" type="button" hidden>수정 취소</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel finance-panel" aria-labelledby="ledgerListTitle">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title" id="ledgerListTitle"><span aria-hidden="true">🧾</span> 내역 목록</h3>
+              <p class="panel-sub" id="ledgerListSub">이번 달 내역이에요</p>
+            </div>
+            <span class="pill-count" id="ledgerCount">0건</span>
+          </div>
+          <div class="segmented small" id="ledgerFilter" role="group" aria-label="내역 필터">
+            <button class="seg-btn is-active" type="button" data-filter="all">전체</button>
+            <button class="seg-btn" type="button" data-filter="expense">지출</button>
+            <button class="seg-btn" type="button" data-filter="income">수입</button>
+          </div>
+          <ul class="entry-list" id="ledgerList" aria-live="polite"></ul>
+          <p class="empty-hint" id="ledgerEmpty" hidden>이번 달 내역이 아직 없어요. 첫 기록을 남겨 볼까요? 🌱</p>
+        </section>
+      </div>
+    </div><!-- /#viewLedger -->
+
+    <!-- ───────────────── 자산관리 ───────────────── -->
+    <div class="view" id="viewAssets" hidden>
+      <section class="finance-hero" aria-labelledby="assetsViewTitle">
+        <div class="finance-hero-copy">
+          <p class="hero-eyebrow">우리 둘의 곳간</p>
+          <h2 class="finance-title" id="assetsViewTitle">💎 부부 자산 관리</h2>
+          <p class="finance-desc">모은 것과 갚을 것을 함께 적으면, 우리 집 순자산이 저절로 계산돼요.</p>
+        </div>
+      </section>
+
+      <div id="networthCard" aria-live="polite"></div>
+
+      <div class="finance-layout">
+        <section class="panel finance-panel" aria-labelledby="assetFormTitle">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title" id="assetFormTitle"><span aria-hidden="true">➕</span> 자산 추가</h3>
+              <p class="panel-sub">계좌·집·대출까지 하나씩 적어 봐요</p>
+            </div>
+          </div>
+          <form class="finance-form" id="assetForm" autocomplete="off">
+            <div class="segmented" id="assetTypeToggle" role="group" aria-label="구분">
+              <button class="seg-btn is-active" type="button" data-type="asset" aria-pressed="true">🏦 자산</button>
+              <button class="seg-btn" type="button" data-type="debt" aria-pressed="false">📉 부채</button>
+            </div>
+            <div class="form-grid">
+              <label class="field compact">
+                <span>세부 유형</span>
+                <select id="assetKind"></select>
+              </label>
+              <label class="field compact">
+                <span>항목명</span>
+                <input id="assetName" type="text" maxlength="30" placeholder="예: 신한 주거래우대 적금" autocomplete="off">
+              </label>
+            </div>
+            <label class="field compact">
+              <span>금액</span>
+              <div class="amount-input">
+                <input id="assetAmount" type="text" inputmode="numeric" placeholder="0" autocomplete="off">
+                <span class="amount-unit">원</span>
+              </div>
+            </label>
+            <div class="form-grid">
+              <label class="field compact">
+                <span>명의</span>
+                <input id="assetOwner" type="text" maxlength="12" list="ownerOptions" placeholder="공동" autocomplete="off">
+                <datalist id="ownerOptions">
+                  <option value="공동"></option>
+                  <option value="은택"></option>
+                  <option value="수연"></option>
+                </datalist>
+              </label>
+              <label class="field compact">
+                <span>메모 (선택)</span>
+                <input id="assetMemo" type="text" maxlength="40" placeholder="만기·금리 등" autocomplete="off">
+              </label>
+            </div>
+            <div class="row form-actions">
+              <button class="primary-btn" id="assetSaveBtn" type="submit">자산 추가</button>
+              <button class="ghost-btn" id="assetCancelEdit" type="button" hidden>수정 취소</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel finance-panel" aria-labelledby="assetListTitle">
+          <div class="panel-head">
+            <div>
+              <h3 class="panel-title" id="assetListTitle"><span aria-hidden="true">🗃️</span> 자산 목록</h3>
+              <p class="panel-sub">최종 수정일과 함께 보여요</p>
+            </div>
+            <span class="pill-count" id="assetCount">0개</span>
+          </div>
+          <div id="assetList" aria-live="polite"></div>
+          <p class="empty-hint" id="assetEmpty" hidden>아직 적은 항목이 없어요. 첫 항목을 더해 볼까요? 💎</p>
+        </section>
+      </div>
+    </div><!-- /#viewAssets -->
   </main>
 
   <footer class="site-footer">
@@ -280,6 +472,16 @@ alter publication supabase_realtime add table public.pickle_items;</pre>
         </section>
 
         <section class="setting-block">
+          <h3>🔒 방 잠금 (부부 전용 암호화)</h3>
+          <p class="hint" id="lockSettingNote">이 방은 아직 열려 있어요. 비밀번호를 정하면 가계부·자산·새 글은 암호화되어 저장되고, 서버에는 열쇠가 남지 않아요.</p>
+          <div class="row" id="lockSettingActions">
+            <button class="primary-btn" id="setPwBtn" type="button">방 비밀번호 설정</button>
+            <button class="ghost-btn" id="lockNowBtn" type="button" hidden>지금 잠그기</button>
+            <button class="ghost-btn" id="changePwBtn" type="button" hidden>비밀번호 변경</button>
+          </div>
+        </section>
+
+        <section class="setting-block">
           <h3>데이터</h3>
           <div class="row">
             <button class="ghost-btn" id="exportBtn" type="button">JSON으로 내려받기</button>
@@ -307,11 +509,63 @@ alter publication supabase_realtime add table public.pickle_items;</pre>
     </div>
   </div>
 
+  <!-- ───────────────── 잠금 화면 ───────────────── -->
+  <div class="lock-screen" id="lockScreen" hidden>
+    <div class="lock-card" role="dialog" aria-modal="true" aria-labelledby="lockTitle">
+      <div class="lock-art" id="lockArt" aria-hidden="true"></div>
+      <p class="lock-kicker">🔒 부부 전용 비서실</p>
+      <h2 id="lockTitle">비밀번호를 넣어 주세요</h2>
+      <p class="lock-room-name" id="lockRoomName">치이네 비서실</p>
+      <p class="modal-sub">우리 둘만 보는 방이에요. 비밀번호는 이 기기에서만 쓰고, 서버에는 암호문만 저장돼요.</p>
+      <form id="lockForm" autocomplete="off">
+        <label class="field">
+          <span>방 비밀번호</span>
+          <input id="lockPassword" type="password" autocomplete="current-password" placeholder="••••••">
+        </label>
+        <p class="lock-error" id="lockError" hidden></p>
+        <button class="primary-btn wide" id="lockSubmitBtn" type="submit">🔓 잠금 해제</button>
+      </form>
+      <p class="lock-foot">비밀번호를 잊으면 우리 둘도 열 수 없어요. 메모해 두세요 💗</p>
+    </div>
+  </div>
+
+  <!-- ───────────────── 방 비밀번호 설정 / 변경 ───────────────── -->
+  <div class="modal" id="setLockModal" hidden>
+    <div class="modal-card modal-lock" role="dialog" aria-modal="true" aria-labelledby="setLockTitle">
+      <header class="modal-head">
+        <h2 id="setLockTitle">🔒 부부 전용 방 비밀번호를 설정해 주세요</h2>
+        <button class="icon-btn modal-close" type="button" data-close="setLockModal" aria-label="닫기">✕</button>
+      </header>
+      <p class="modal-sub" id="setLockSub">이 방은 부부 둘만 쓰는 공간이에요. 비밀번호를 정하면 가계부·자산 내용과 새로 남기는 글이 암호화되어 저장돼요. (종단간 암호화)</p>
+      <form id="setLockForm" autocomplete="off">
+        <label class="field" id="oldLockField" hidden>
+          <span>지금 비밀번호</span>
+          <input id="oldLockPw" type="password" autocomplete="current-password" placeholder="지금 쓰는 비밀번호">
+        </label>
+        <label class="field">
+          <span id="newLockLabel">새 비밀번호</span>
+          <input id="setLockPw" type="password" autocomplete="new-password" placeholder="4자 이상">
+        </label>
+        <label class="field">
+          <span>비밀번호 확인</span>
+          <input id="setLockPw2" type="password" autocomplete="new-password" placeholder="한 번 더">
+        </label>
+        <p class="lock-hint">⚠️ 비밀번호를 잊어버리면 가계부·자산 내용을 아무도 복구할 수 없어요. 우리 둘만 아는 문장으로 정해 주세요.</p>
+        <div class="row end">
+          <button class="ghost-btn" id="setLockLater" type="button">나중에</button>
+          <button class="primary-btn" id="setLockSubmit" type="button">🔒 잠그기</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
   <script src="config.js"></script>
   <script src="mascots.js"></script>
+  <script src="crypto.js"></script>
   <script src="db.js"></script>
+  <script src="finance.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

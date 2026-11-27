@@ -7,6 +7,8 @@
   var CFG = window.JOINT_OFFICE_CONFIG || {};
   var M = window.JointOfficeMascots;
   var Store = window.JointOfficeStore;
+  var C = window.JointOfficeCrypto;
+  var Finance = window.JointOfficeFinance;
 
   var LS = {
     me: 'pickle-office:me',
@@ -15,7 +17,8 @@
     supabase: 'pickle-office:supabase',
     firebase: 'pickle-office:firebase',
     roomName: 'pickle-office:room-name:',
-    seeded: 'pickle-office:seeded:'
+    seeded: 'pickle-office:seeded:',
+    lockPrompted: 'pickle-office:lock-prompted:'
   };
 
   var STATUSES = [
@@ -51,7 +54,15 @@
     pendingTag: null,
     speechIndex: 0,
     heartbeat: null,
-    messageTimer: null
+    messageTimer: null,
+    key: null,
+    roomLocked: false,
+    plain: {},
+    plainCache: {},
+    tab: 'office',
+    itemsLoaded: false,
+    decryptWarned: false,
+    finance: null
   };
 
   /* ─────────────────────────── 작은 도구들 ─────────────────────────── */
@@ -295,7 +306,9 @@
 
   function handleItems(items) {
     state.items = items || {};
+    state.itemsLoaded = true;
     var roomItem = state.items.room;
+    state.roomLocked = !!(roomItem && roomItem.locked);
     if (roomItem && roomItem.name) {
       state.roomName = roomItem.name;
       try { window.localStorage.setItem(LS.roomName + state.room, roomItem.name); } catch (e) { /* noop */ }
@@ -306,7 +319,15 @@
 
     maybeSeed();
     ensureMyPresence(false);
+
+    if (state.roomLocked && !state.key) {
+      showLockScreen();
+      renderAll();
+      return;
+    }
+    hideLockScreen();
     renderAll();
+    if (state.key) decryptAll(state.items).then(function () { renderAll(); });
   }
 
   function members() {
@@ -323,8 +344,11 @@
     var out = [];
     var keys = Object.keys(state.items);
     for (var i = 0; i < keys.length; i++) {
-      var item = state.items[keys[i]];
-      if (item && item.kind === 'note') out.push(item);
+      var raw = state.items[keys[i]];
+      if (!raw || raw.kind !== 'note') continue;
+      var item = plainOf(raw);
+      if (!item || item._locked) continue;
+      out.push(item);
     }
     out.sort(function (a, b) {
       if (!!a.done !== !!b.done) return a.done ? 1 : -1;
@@ -337,10 +361,11 @@
     var out = [];
     var keys = Object.keys(state.items);
     for (var i = 0; i < keys.length; i++) {
-      var item = state.items[keys[i]];
-      if (item && item.kind === 'chat') {
-        out.push(item);
-      }
+      var raw = state.items[keys[i]];
+      if (!raw || raw.kind !== 'chat') continue;
+      var item = plainOf(raw);
+      if (!item || item._locked) continue;
+      out.push(item);
     }
     out.sort(function (a, b) {
       var d = (a.createdAt || 0) - (b.createdAt || 0);
@@ -384,15 +409,395 @@
 
   function ensureRoomItem() {
     if (!state.store) return;
-    if (!state.items.room) {
-      state.store.put({
-        id: 'room',
-        kind: 'room',
-        name: state.roomName || defaultRoomName(state.room),
-        createdAt: Date.now()
-      }).catch(function () { /* noop */ });
+    if (!state.itemsLoaded) return;
+    if (state.items.room) return;
+    if (state.conn.state === 'connecting') return;
+    state.store.put({
+      id: 'room',
+      kind: 'room',
+      name: state.roomName || defaultRoomName(state.room),
+      createdAt: Date.now()
+    }).catch(function () { /* noop */ });
+  }
+
+  /* ─────────────────────────── 방 잠금 & 암호화 ─────────────────────────── */
+
+  var ENCRYPTED_KINDS = { ledger: true, asset: true, note: true, chat: true };
+
+  function kindNeedsEncryption(kind) { return !!ENCRYPTED_KINDS[kind]; }
+
+  function stampFor(raw) {
+    return String((raw && raw.iv) || '') + '|' + String((raw && raw.ct) || '').slice(-32);
+  }
+
+  function plainPayload(item) {
+    var copy = Object.assign({}, item);
+    delete copy.enc;
+    delete copy.iv;
+    delete copy.ct;
+    delete copy.v;
+    return copy;
+  }
+
+  function plainOf(item) {
+    if (!item) return null;
+    if (!item.enc) return item;
+    var cached = state.plain[item.id];
+    if (cached) return cached;
+    return { id: item.id, kind: item.kind, _locked: true, updatedAt: item.updatedAt };
+  }
+
+  function decryptedList(kind) {
+    var out = [];
+    Object.keys(state.items).forEach(function (id) {
+      var raw = state.items[id];
+      if (!raw || raw.kind !== kind) return;
+      var item = plainOf(raw);
+      if (item && !item._locked) out.push(item);
+    });
+    return out;
+  }
+
+  /** 방이 잠겨 있으면 내용을 암호화해서 저장하고, 열려 있으면 그대로 저장해요. */
+  function saveItem(item) {
+    if (!state.store) return Promise.reject(new Error('아직 연결되지 않았어요.'));
+    if (!state.key || !kindNeedsEncryption(item.kind)) return state.store.put(item);
+    var plain = plainPayload(item);
+    return C.encryptJSON(state.key, plain).then(function (payload) {
+      var row = {
+        id: item.id,
+        kind: item.kind,
+        enc: true,
+        v: 1,
+        iv: payload.iv,
+        ct: payload.ct,
+        updatedAt: Date.now()
+      };
+      return state.store.put(row).then(function () {
+        state.plain[item.id] = plain;
+        state.plainCache[item.id] = { stamp: stampFor(row), value: plain };
+        return plain;
+      });
+    });
+  }
+
+  function removeItem(id) {
+    if (!state.store) return Promise.reject(new Error('아직 연결되지 않았어요.'));
+    delete state.plain[id];
+    delete state.plainCache[id];
+    return state.store.remove(id);
+  }
+
+  function decryptAll(items) {
+    if (!state.key) return Promise.resolve();
+    var jobs = [];
+    var failed = 0;
+    Object.keys(items || {}).forEach(function (id) {
+      var raw = items[id];
+      if (!raw || !raw.enc) return;
+      var stamp = stampFor(raw);
+      var cached = state.plainCache[id];
+      if (cached && cached.stamp === stamp) { state.plain[id] = cached.value; return; }
+      jobs.push(C.decryptJSON(state.key, raw).then(function (value) {
+        if (!value || typeof value !== 'object') return;
+        value.id = id;
+        value.kind = raw.kind;
+        state.plainCache[id] = { stamp: stamp, value: value };
+        state.plain[id] = value;
+      }).catch(function () {
+        failed += 1;
+        delete state.plain[id];
+        delete state.plainCache[id];
+      }));
+    });
+    if (!jobs.length) return Promise.resolve();
+    return Promise.all(jobs).then(function () {
+      if (failed && !state.decryptWarned) {
+        state.decryptWarned = true;
+        toast('비밀번호가 바뀐 것 같아요. 잠금을 다시 풀어 주세요 🔒', 'warn');
+      }
+    });
+  }
+
+  function setLockError(message) {
+    var box = $('lockError');
+    if (!box) return;
+    box.textContent = message || '';
+    box.hidden = !message;
+    if (message) {
+      var card = document.querySelector('#lockScreen .lock-card');
+      if (card) {
+        card.classList.remove('is-shake');
+        void card.offsetWidth;
+        card.classList.add('is-shake');
+      }
     }
   }
+
+  function showLockScreen() {
+    var el = $('lockScreen');
+    if (!el) return;
+    var wasHidden = el.hidden;
+    el.hidden = false;
+    document.body.classList.add('is-locked');
+    if (!wasHidden) return;
+    var nameEl = $('lockRoomName');
+    if (nameEl) nameEl.textContent = state.roomName || defaultRoomName(state.room);
+    setLockError('');
+    var pw = $('lockPassword');
+    if (pw) {
+      pw.value = '';
+      window.setTimeout(function () { try { pw.focus(); } catch (e) { /* noop */ } }, 150);
+    }
+  }
+
+  function hideLockScreen() {
+    var el = $('lockScreen');
+    if (el) el.hidden = true;
+    document.body.classList.remove('is-locked');
+  }
+
+  function renderLockState() {
+    var chip = $('lockChip');
+    var icon = $('lockChipIcon');
+    var label = $('lockChipLabel');
+    if (chip && icon && label) {
+      if (state.roomLocked && state.key) {
+        chip.hidden = false;
+        chip.dataset.mode = 'lock';
+        icon.textContent = '🔒';
+        label.textContent = '잠그기';
+        chip.title = '지금 방을 잠가요';
+      } else if (!state.roomLocked) {
+        chip.hidden = false;
+        chip.dataset.mode = 'set';
+        icon.textContent = '🔓';
+        label.textContent = '잠금 설정';
+        chip.title = '부부 전용 방 비밀번호를 설정해요';
+      } else {
+        chip.hidden = true;
+      }
+    }
+
+    var note = $('lockSettingNote');
+    if (note) {
+      if (state.roomLocked && state.key) {
+        note.textContent = '🔓 지금은 잠금이 풀린 상태예요. 「지금 잠그기」를 누르거나 이 탭을 닫으면 다시 비밀번호를 물어봐요.';
+      } else {
+        note.textContent = '이 방은 아직 열려 있어요. 비밀번호를 정하면 가계부·자산 내용과 새로 남기는 글이 암호화되어 저장되고, 서버에는 열쇠가 남지 않아요.';
+      }
+    }
+    var setBtn = $('setPwBtn');
+    if (setBtn) setBtn.hidden = !!state.roomLocked;
+    var lockBtn = $('lockNowBtn');
+    if (lockBtn) lockBtn.hidden = !(state.roomLocked && state.key);
+    var changeBtn = $('changePwBtn');
+    if (changeBtn) changeBtn.hidden = !(state.roomLocked && state.key);
+  }
+
+  function unlockWithPassword(password) {
+    var room = state.items.room;
+    if (!room || !room.locked) return Promise.resolve(true);
+    if (!C || !C.supported()) {
+      setLockError('이 브라우저에서는 암호화를 쓸 수 없어요. 다른 브라우저로 열어 주세요.');
+      return Promise.resolve(false);
+    }
+    var btn = $('lockSubmitBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '확인 중…'; }
+    return C.unlockWithPassword(password, room).then(function (key) {
+      if (btn) { btn.disabled = false; btn.textContent = '🔓 잠금 해제'; }
+      if (!key) {
+        setLockError('비밀번호가 맞지 않아요. 다시 확인해 주세요.');
+        return false;
+      }
+      state.key = key;
+      setLockError('');
+      hideLockScreen();
+      state.decryptWarned = false;
+      return decryptAll(state.items).then(function () {
+        renderAll();
+        toast('잠금을 풀었어요 🔓', 'good');
+        if (!state.me) openModal('onboardModal');
+        return true;
+      });
+    }).catch(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = '🔓 잠금 해제'; }
+      toast(err && err.message ? err.message : '잠금을 풀지 못했어요.', 'warn');
+      return false;
+    });
+  }
+
+  function lockNow(silent) {
+    if (!state.roomLocked) { openSetLockModal('setup'); return; }
+    state.key = null;
+    state.plain = {};
+    state.plainCache = {};
+    if (state.finance && state.finance.reset) state.finance.reset();
+    showLockScreen();
+    renderAll();
+    if (!silent) toast('방을 잠갔어요 🔒', '');
+  }
+
+  /** 이미 있는 평문/구 암호문(가계부·자산)을 새 열쇠로 다시 암호화 */
+  function encryptExisting(newKey, oldKey) {
+    var jobs = [];
+    Object.keys(state.items).forEach(function (id) {
+      var raw = state.items[id];
+      if (!raw || (raw.kind !== 'ledger' && raw.kind !== 'asset')) return;
+      var value = null;
+      if (raw.enc) {
+        if (!oldKey) return;
+        var cached = state.plainCache[id];
+        value = cached && cached.value ? cached.value : null;
+        if (!value) return;
+      } else {
+        value = raw;
+      }
+      var plain = plainPayload(value);
+      jobs.push(C.encryptJSON(newKey, plain).then(function (payload) {
+        var row = { id: id, kind: raw.kind, enc: true, v: 1, iv: payload.iv, ct: payload.ct, updatedAt: Date.now() };
+        return state.store.put(row).then(function () {
+          state.plain[id] = plain;
+          state.plainCache[id] = { stamp: stampFor(row), value: plain };
+        });
+      }));
+    });
+    return Promise.all(jobs);
+  }
+
+  function applyRoomLock(password) {
+    var room = state.items.room || {};
+    return C.createLock(password).then(function (lock) {
+      state.key = lock.key;
+      return encryptExisting(lock.key, null).then(function () {
+        var next = Object.assign({}, room, {
+          id: 'room',
+          kind: 'room',
+          name: room.name || state.roomName || defaultRoomName(state.room),
+          createdAt: room.createdAt || Date.now(),
+          locked: true,
+          salt: lock.salt,
+          iterations: lock.iterations,
+          verifier: lock.verifier,
+          lockedAt: Date.now()
+        });
+        return state.store.put(next).then(function () {
+          state.roomLocked = true;
+          state.items.room = next;
+          return decryptAll(state.items);
+        });
+      });
+    });
+  }
+
+  function changeRoomPassword(oldPassword, newPassword) {
+    var room = state.items.room;
+    if (!room || !room.locked) return applyRoomLock(newPassword);
+    return C.unlockWithPassword(oldPassword, room).then(function (oldKey) {
+      if (!oldKey) throw new Error('지금 비밀번호가 맞지 않아요.');
+      return C.createLock(newPassword).then(function (lock) {
+        state.key = oldKey;
+        return decryptAll(state.items).then(function () {
+          return encryptExisting(lock.key, oldKey);
+        }).then(function () {
+          var next = Object.assign({}, room, {
+            locked: true,
+            salt: lock.salt,
+            iterations: lock.iterations,
+            verifier: lock.verifier,
+            lockedAt: Date.now(),
+            passwordChangedAt: Date.now()
+          });
+          return state.store.put(next).then(function () {
+            state.key = lock.key;
+            state.roomLocked = true;
+            state.items.room = next;
+            return decryptAll(state.items);
+          });
+        });
+      });
+    });
+  }
+
+  function rememberLockPrompt() {
+    try { window.localStorage.setItem(LS.lockPrompted + state.room, '1'); } catch (e) { /* noop */ }
+  }
+
+  function openSetLockModal(mode) {
+    var isChange = mode === 'change';
+    var modal = $('setLockModal');
+    if (!modal) return;
+    modal.dataset.mode = isChange ? 'change' : 'setup';
+    if (!C || !C.supported()) {
+      toast('이 브라우저에서는 암호화를 쓸 수 없어요.', 'warn');
+      return;
+    }
+    var title = $('setLockTitle');
+    if (title) title.textContent = isChange ? '🔑 방 비밀번호 바꾸기' : '🔒 부부 전용 방 비밀번호를 설정해 주세요';
+    var sub = $('setLockSub');
+    if (sub) {
+      sub.textContent = isChange
+        ? '지금 비밀번호를 확인한 뒤 새 비밀번호로 다시 잠가요. 가계부·자산 내용은 새 열쇠로 다시 암호화돼요.'
+        : '이 방은 부부 둘만 쓰는 공간이에요. 비밀번호를 정하면 가계부·자산 내용과 새로 남기는 글이 암호화되어 저장돼요. (종단간 암호화)';
+    }
+    var oldField = $('oldLockField');
+    if (oldField) oldField.hidden = !isChange;
+    var later = $('setLockLater');
+    if (later) later.hidden = isChange;
+    var submit = $('setLockSubmit');
+    if (submit) submit.textContent = isChange ? '🔑 바꾸기' : '🔒 잠그기';
+    ['setLockPw', 'setLockPw2', 'oldLockPw'].forEach(function (id) {
+      var el = $(id);
+      if (el) el.value = '';
+    });
+    openModal('setLockModal');
+  }
+
+  function submitSetLock() {
+    var modal = $('setLockModal');
+    var isChange = !!(modal && modal.dataset.mode === 'change');
+    var pw = $('setLockPw') ? $('setLockPw').value : '';
+    var pw2 = $('setLockPw2') ? $('setLockPw2').value : '';
+    var oldPw = $('oldLockPw') ? $('oldLockPw').value : '';
+    if (!pw || pw.length < 4) { toast('비밀번호는 4자 이상으로 정해 주세요 🔒', 'warn'); return; }
+    if (pw !== pw2) { toast('비밀번호 확인이 서로 달라요. 다시 확인해 주세요.', 'warn'); return; }
+    if (isChange && !oldPw) { toast('지금 비밀번호를 먼저 넣어 주세요.', 'warn'); return; }
+
+    var btn = $('setLockSubmit');
+    if (btn) { btn.disabled = true; btn.textContent = isChange ? '바꾸는 중…' : '잠그는 중…'; }
+    var work = isChange ? changeRoomPassword(oldPw, pw) : applyRoomLock(pw);
+    work.then(function () {
+      if (btn) { btn.disabled = false; btn.textContent = isChange ? '🔑 바꾸기' : '🔒 잠그기'; }
+      closeModal('setLockModal');
+      rememberLockPrompt();
+      renderAll();
+      toast(isChange ? '비밀번호를 바꿨어요 🔑' : '방을 잠갔어요 🔒 이제 우리 둘만 열 수 있어요', 'good');
+    }).catch(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = isChange ? '🔑 바꾸기' : '🔒 잠그기'; }
+      toast(err && err.message ? err.message : '잠그지 못했어요.', 'warn');
+    });
+  }
+
+  function maybePromptLockSetup() {
+    if (!state.me || state.roomLocked) return;
+    if (!C || !C.supported()) return;
+    try {
+      if (window.localStorage.getItem(LS.lockPrompted + state.room)) return;
+    } catch (e) { /* noop */ }
+    rememberLockPrompt();
+    openSetLockModal('setup');
+  }
+
+  var financeApi = {
+    list: function (kind) { return decryptedList(kind); },
+    save: function (item) { return saveItem(item); },
+    remove: function (id) { return removeItem(id); },
+    me: function () { return state.me ? state.me.name : ''; },
+    ask: function (opts) { return askDialog(opts); },
+    toast: function (message, tone) { toast(message, tone); },
+    isLocked: function () { return state.roomLocked; },
+    hasKey: function () { return !!state.key; }
+  };
 
   /* ─────────────────────────── 예시(데모) 데이터 ─────────────────────────── */
 
@@ -436,6 +841,8 @@
     renderNotes();
     renderChat();
     renderSettingsValues();
+    renderLockState();
+    if (state.finance) state.finance.render();
 
     if (state.speechIndex >= SPEECHES.length) state.speechIndex = 0;
     var speech = $('heroSpeech');
@@ -737,29 +1144,29 @@
       uid: state.me.id,
       createdAt: Date.now()
     };
-    state.store.put(item).catch(function (err) {
+    saveItem(item).catch(function (err) {
       toast(err && err.message ? err.message : '포스트잇을 붙이지 못했어요.', 'warn');
     });
   }
 
   function toggleNote(id) {
-    var item = state.items[id];
-    if (!item) return;
+    var item = plainOf(state.items[id]);
+    if (!item || item._locked) return;
     var next = Object.assign({}, item, { done: !item.done, doneAt: !item.done ? Date.now() : null });
-    state.store.put(next).catch(function () { toast('바꾸지 못했어요.', 'warn'); });
+    saveItem(next).catch(function () { toast('바꾸지 못했어요.', 'warn'); });
   }
 
   function deleteNote(id) {
-    var item = state.items[id];
+    var item = plainOf(state.items[id]);
     if (!item) return;
     askDialog({
       title: '포스트잇을 지울까요?',
-      text: '“' + item.text.slice(0, 40) + (item.text.length > 40 ? '…' : '') + '”',
+      text: '“' + String(item.text || '').slice(0, 40) + (String(item.text || '').length > 40 ? '…' : '') + '”',
       okText: '지우기',
       danger: true
     }).then(function (ok) {
       if (!ok) return;
-      state.store.remove(id).catch(function () { toast('지우지 못했어요.', 'warn'); });
+      removeItem(id).catch(function () { toast('지우지 못했어요.', 'warn'); });
     });
   }
 
@@ -778,7 +1185,7 @@
       uid: state.me.id,
       createdAt: Date.now()
     };
-    state.store.put(item).catch(function (err) {
+    saveItem(item).catch(function (err) {
       toast(err && err.message ? err.message : '한마디를 보내지 못했어요.', 'warn');
     });
   }
@@ -902,6 +1309,7 @@
     ensureRoomItem();
     renderAll();
     toast('어서 오세요, ' + state.me.name + ' 님! 🎀', 'good');
+    maybePromptLockSetup();
   }
 
   /* ─────────────────────────── 설정 ─────────────────────────── */
@@ -1001,7 +1409,9 @@
     if (!name) { toast('방 이름을 적어 주세요.', 'warn'); return; }
     state.roomName = name;
     try { window.localStorage.setItem(LS.roomName + state.room, name); } catch (e) { /* noop */ }
-    state.store.put({ id: 'room', kind: 'room', name: name, createdAt: Date.now() }).catch(function () {
+    var prev = state.items.room || {};
+    var next = Object.assign({}, prev, { id: 'room', kind: 'room', name: name, createdAt: prev.createdAt || Date.now() });
+    state.store.put(next).catch(function () {
       toast('방 이름을 저장하지 못했어요.', 'warn');
     });
     renderHeader();
@@ -1145,9 +1555,60 @@
     $('heroSettingsBtn').addEventListener('click', function () { openSettings(); });
     $('settingsBtn').addEventListener('click', function () { openSettings(); });
 
+    // 상단 탭
+    Array.prototype.forEach.call(document.querySelectorAll('.tab-btn'), function (btn) {
+      btn.addEventListener('click', function () { setTab(btn.getAttribute('data-tab')); });
+    });
+    window.addEventListener('hashchange', function () {
+      var next = initialTab();
+      if (next !== state.tab) {
+        state.tab = next;
+        applyTabVisibility();
+        if (state.finance) state.finance.render();
+      }
+    });
+
+    // 방 잠금
+    var lockChip = $('lockChip');
+    if (lockChip) {
+      lockChip.addEventListener('click', function () {
+        if (lockChip.dataset.mode === 'lock') lockNow();
+        else openSetLockModal('setup');
+      });
+    }
+    var lockForm = $('lockForm');
+    if (lockForm) {
+      lockForm.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var input = $('lockPassword');
+        var pw = input ? input.value : '';
+        if (!pw) { setLockError('비밀번호를 넣어 주세요.'); return; }
+        unlockWithPassword(pw);
+      });
+    }
+    var setLockForm = $('setLockForm');
+    if (setLockForm) {
+      setLockForm.addEventListener('submit', function (ev) { ev.preventDefault(); submitSetLock(); });
+    }
+    var setLockSubmit = $('setLockSubmit');
+    if (setLockSubmit) setLockSubmit.addEventListener('click', submitSetLock);
+    var setLockLater = $('setLockLater');
+    if (setLockLater) {
+      setLockLater.addEventListener('click', function () {
+        rememberLockPrompt();
+        closeModal('setLockModal');
+        toast('나중에 ⚙️ 설정에서 잠글 수 있어요.', '');
+      });
+    }
+    var setPwBtn = $('setPwBtn');
+    if (setPwBtn) setPwBtn.addEventListener('click', function () { closeModal('settingsModal'); openSetLockModal('setup'); });
+    var changePwBtn = $('changePwBtn');
+    if (changePwBtn) changePwBtn.addEventListener('click', function () { closeModal('settingsModal'); openSetLockModal('change'); });
+    var lockNowBtn = $('lockNowBtn');
+    if (lockNowBtn) lockNowBtn.addEventListener('click', function () { closeModal('settingsModal'); lockNow(); });
+
     // 설정: 프로필
-    $('profileName').addEventListener('change', function (ev) {
-      updateProfile(ev.target.value, state.me ? state.me.char : 'mochi');
+    $('profileName').addEventListener('change', function (ev) {      updateProfile(ev.target.value, state.me ? state.me.char : 'mochi');
     });
     $('profileName').addEventListener('keydown', function (ev) {
       if (ev.key === 'Enter') { ev.preventDefault(); ev.target.blur(); }
@@ -1236,6 +1697,44 @@
     });
   }
 
+  /* ─────────────────────────── 탭 ─────────────────────────── */
+
+  var TABS = ['office', 'ledger', 'assets'];
+
+  function initialTab() {
+    var h = String(window.location.hash || '').replace(/^#/, '');
+    return TABS.indexOf(h) === -1 ? 'office' : h;
+  }
+
+  function applyTabVisibility() {
+    TABS.forEach(function (t) {
+      var view = $('view' + t.charAt(0).toUpperCase() + t.slice(1));
+      if (view) view.hidden = t !== state.tab;
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('.tab-btn'), function (btn) {
+      var on = btn.getAttribute('data-tab') === state.tab;
+      btn.classList.toggle('is-active', on);
+      if (on) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
+  }
+
+  function setTab(name) {
+    if (TABS.indexOf(name) === -1) name = 'office';
+    var changed = state.tab !== name;
+    state.tab = name;
+    applyTabVisibility();
+    try {
+      var url = new URL(window.location.href);
+      url.hash = name === 'office' ? '' : name;
+      window.history.replaceState(null, '', url.toString());
+    } catch (e) { /* noop */ }
+    if (state.finance) state.finance.render();
+    if (changed) {
+      try { window.scrollTo({ top: 0, left: 0, behavior: 'auto' }); } catch (e2) { window.scrollTo(0, 0); }
+    }
+  }
+
   /* ─────────────────────────── 시작 ─────────────────────────── */
 
   function renderHeroArt() {
@@ -1247,6 +1746,8 @@
     });
     var art = $('onboardArt');
     if (art && !art.innerHTML) art.innerHTML = M.svg('mochi', { animated: false }) + M.svg('bora', { animated: false });
+    var lockArt = $('lockArt');
+    if (lockArt && !lockArt.innerHTML) lockArt.innerHTML = M.svg('pudding', { animated: false });
   }
 
   function startSpeechRotation() {
@@ -1277,12 +1778,16 @@
     try { window.localStorage.setItem(LS.room, state.room); } catch (e) { /* noop */ }
     state.me = loadMe();
     state.roomName = window.localStorage.getItem(LS.roomName + state.room) || defaultRoomName(state.room);
+    state.tab = initialTab();
+    if (Finance && !state.finance) state.finance = Finance.create(financeApi);
 
     renderHeroArt();
     renderChatQuick();
     renderOnboarding();
     bindEvents();
+    applyTabVisibility();
     renderSettingsValues();
+    renderLockState();
     startSpeechRotation();
     startHeartbeat();
 
@@ -1295,8 +1800,12 @@
 
     connect().then(function () {
       renderAll();
-      if (!state.me) openModal('onboardModal');
-      else ensureRoomItem();
+      if (!state.me) {
+        if (!(state.roomLocked && !state.key)) openModal('onboardModal');
+      } else {
+        ensureRoomItem();
+        if (!state.roomLocked) maybePromptLockSetup();
+      }
     });
   }
 

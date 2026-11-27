@@ -1,11 +1,12 @@
 # 🎀 치이카와 합동 피클 비서실
 
 피클들이 함께 쓰는 아기자기한 **실시간 합동 비서실** 웹페이지예요.
-출근 현황판 · 포스트잇 보드 · 한마디(미니 채팅)를 한 화면에서 같이 쓸 수 있어요.
+출근 현황판 · 포스트잇 보드 · 한마디(미니 채팅)에 더해, **부부 합동 가계부 · 자산 관리 · 방 비밀번호 잠금(종단간 암호화)** 이 들어 있어요.
 
 - 순수 정적 웹앱 (HTML/CSS/JS만) → **GitHub Pages에 폴더째 올리면 끝**
 - 백엔드는 **Supabase** (무료 플랜 · Realtime `postgres_changes`)
 - Supabase 설정이 없거나 연결이 안 되면 자동으로 **데모 모드**(브라우저 localStorage + 탭 간 실시간)로 동작
+- 방 비밀번호를 정하면 가계부·자산·새 글은 **Web Crypto(PBKDF2 + AES-GCM)로 암호화**되어 서버에는 암호문만 남아요
 - 직접 그린 **오리지널 SVG 마스코트 5종** (모찌·보라·토리·푸딩·피클) — 저작권 걱정 없음
 
 ![미리보기](preview.png)
@@ -14,9 +15,11 @@
 
 | 파일 | 설명 |
 | --- | --- |
-| `index.html` | 화면 전체 (출근 현황판 · 포스트잇 · 한마디 · 설정 모달) |
+| `index.html` | 화면 전체 (탭 · 비서실 · 가계부 · 자산관리 · 잠금 화면 · 설정 모달) |
 | `style.css` | 파스텔 톤 UI, 마스코트 애니메이션, 반응형 |
-| `app.js` | 앱 로직 (상태 관리, 렌더링, 프로필·방·설정) |
+| `app.js` | 앱 로직 (상태 관리, 렌더링, 프로필·방·설정·잠금·암복호화) |
+| `finance.js` | 부부 합동 가계부 · 자산 관리 화면과 계산 |
+| `crypto.js` | 방 잠금 열쇠 유도(PBKDF2) · AES-GCM 암복호화 |
 | `db.js` | 저장소 어댑터 3종 — Supabase / Firebase(선택) / 로컬 데모 |
 | `mascots.js` | 오리지널 SVG 마스코트 |
 | `config.js` | **Supabase URL · anon key**, 기본 방 코드 |
@@ -50,8 +53,8 @@ supabase: {
 public.pickle_items
 ├─ id         text  (primary key)   예: "note-m3k9x-4f2a", "m-<내id>", "room"
 ├─ room       text                  예: "chii-house"
-├─ kind       text                  'member' | 'note' | 'chat' | 'room'
-├─ data       jsonb                 항목 내용 전체
+├─ kind       text                  'member' | 'note' | 'chat' | 'ledger' | 'asset' | 'room'
+├─ data       jsonb                 항목 내용 전체 (잠긴 방이면 암호문)
 └─ updated_at timestamptz
 ```
 
@@ -60,7 +63,17 @@ public.pickle_items
 | `member` | 출근 중인 피클 | `name`, `char`, `status`, `message`, `updatedAt` |
 | `note` | 포스트잇 | `text`, `tag`, `done`, `author`, `char`, `createdAt` |
 | `chat` | 한마디 | `text`, `author`, `char`, `createdAt` |
-| `room` | 방 정보 | `name` |
+| `ledger` | 가계부 내역 | `date`, `type`(expense/income), `category`, `amount`, `memo`, `author` |
+| `asset` | 자산·부채 항목 | `type`(asset/debt), `subKind`, `name`, `amount`, `owner`, `memo`, `updatedAt` |
+| `room` | 방 정보 + 잠금 | `name`, `locked`, `salt`, `iterations`, `verifier` |
+
+방에 비밀번호가 설정되면 `ledger`·`asset`(그리고 새로 쓰는 `note`·`chat`)의 `data`는 아래처럼 **암호문만** 남아요.
+
+```json
+{ "id": "ledger-…", "kind": "ledger", "enc": true, "v": 1, "iv": "…", "ct": "…", "updatedAt": 1732… }
+```
+
+`room` 행은 잠금 화면을 그리기 위해 평문으로 두고, 비밀번호 확인용 `salt`·`verifier`(암호문)만 담아요. `member`(출근 현황)는 실시간 하트비트라 평문이에요.
 
 - 실시간 구독: `postgres_changes` (`event: '*'`, `table: 'pickle_items'`, `filter: room=eq.<방코드>`)
 - 상태 값: `working`(근무 중) · `coffee`(커피 타임) · `errand`(심부름 중) · `meeting`(회의 중) · `away`(자리 비움)
@@ -81,13 +94,37 @@ public.pickle_items
    - Branch: `main` / 폴더: `/ (root)`
 3. 잠시 뒤 `https://<사용자>.github.io/<저장소>/` 로 열려요.
 
-## 5. 보안 주의
+## 5. 방 잠금(종단간 암호화)
+
+1. 방에 처음 들어가면 **“🔒 부부 전용 방 비밀번호를 설정해 주세요”** 안내가 떠요. (`나중에`를 눌러도 되고, `⚙️ 설정 → 방 잠금`에서 언제든 설정할 수 있어요)
+2. 비밀번호를 정하면
+   - `PBKDF2(SHA-256, 210,000회)` 로 열쇠를 만들고, `salt`·`verifier` 만 방 정보에 저장해요.
+   - 가계부·자산 항목(그리고 새로 쓰는 포스트잇·한마디)은 `AES-GCM` 으로 암호화해 `{ enc, iv, ct }` 만 서버로 보내요.
+   - 이미 평문으로 저장돼 있던 가계부·자산 항목은 첫 잠금 때 자동으로 다시 암호화해요.
+3. 새로고침·새 브라우저에서는 **비밀번호 잠금 화면**을 지나야 들어갈 수 있어요. 열쇠는 그 탭의 메모리에만 있고 어디에도 저장되지 않아요.
+4. 상단 탭 오른쪽 **🔒 잠그기** 버튼으로 바로 잠글 수 있고, `⚙️ 설정 → 방 잠금`에서 **비밀번호 변경**도 할 수 있어요. (변경 시 내용을 새 열쇠로 다시 암호화해요)
+
+> ⚠️ **비밀번호를 잊으면 가계부·자산 내용을 아무도 복구할 수 없어요.** 서버에도 열쇠가 없기 때문이에요. 우리 둘만 아는 문장으로 정하고 따로 메모해 두세요.
+
+> 잠긴 방에서도 `member`(출근 현황)와 `room`(방 정보·잠금 정보)은 평문이에요. 이름·상태가 보이지 않게 하려면 방 자체를 따로 쓰거나 Supabase Auth를 붙여 주세요.
+
+## 6. 가계부 · 자산 관리
+
+- 상단 탭 **🏠 비서실 / 📒 가계부 / 💎 자산관리** 로 오가요. (주소 끝 `#ledger`, `#assets` 로도 열려요)
+- **가계부**: 월 선택(◀ ▶) · 총 수입/총 지출/잔액 · 카테고리별 지출 비중 막대 · 내역 입력(날짜·구분·카테고리·금액·내용·작성자) · 전체/지출/수입 필터 · 수정/삭제(확인 후)
+  - 지출 카테고리: 식비, 카페·간식, 생활·마트, 주거·공과금, 교통·차량, 쇼핑, 의료·건강, 경조사·선물, 기타
+  - 수입 카테고리: 급여, 부수입, 금융수입, 기타
+- **자산관리**: 총 자산·총 부채·**순자산(총 자산 − 총 부채)** 자동 계산 · 자산 구성 비중 바 · 항목 추가/수정/삭제(자산/부채, 세부 유형, 항목명, 금액, 명의, 메모, 최종 수정일)
+- 두 화면 모두 Supabase Realtime으로 부부의 기기끼리 바로 동기화돼요.
+
+## 7. 보안 주의
 
 - `anon` 키는 원래 공개되는 키예요. 보안은 **RLS 정책**으로 정합니다.
-- `supabase_setup.sql`의 정책은 "링크를 아는 사람은 읽고 쓰기 가능"이에요. 가족·친구용으로는 충분하지만, **민감한 개인정보(비밀번호, 주소, 금액 등)는 올리지 마세요.**
-- 방을 완전히 비공개로 하고 싶다면 Supabase Auth(로그인)를 붙이고 RLS 정책을 `auth.uid()` 기준으로 바꾸면 돼요.
+- `supabase_setup.sql`의 정책은 "링크를 아는 사람은 읽고 쓰기 가능"이에요. 그래서 **방 비밀번호(잠금)를 꼭 설정**하세요. 그래야 가계부·자산 내용이 암호문으로만 저장돼요.
+- 잠금을 설정하지 않은 방의 가계부·자산은 평문으로 저장돼요. (링크를 아는 사람은 읽을 수 있어요)
+- `member`·`room` 행은 잠긴 방에서도 평문이에요. 방을 완전히 비공개로 하려면 Supabase Auth(로그인)를 붙이고 RLS 정책을 `auth.uid()` 기준으로 바꾸면 돼요.
 
-## 6. 문제 해결
+## 8. 문제 해결
 
 | 증상 | 확인할 것 |
 | --- | --- |
@@ -95,9 +132,11 @@ public.pickle_items
 | `테이블을 찾지 못했어요` | SQL Editor에서 `supabase_setup.sql`을 실행했는지 |
 | `RLS 정책이 막고 있어요` | SQL의 policy 4개(select/insert/update/delete)가 만들어졌는지 |
 | 연결은 되는데 새로고침 전엔 안 보여요 | Realtime publication에 테이블이 들어갔는지 (`supabase_setup.sql` 마지막 블록, 또는 Dashboard → Database → Publications에서 `pickle_items` 켜기) |
+| 비밀번호가 맞는데도 안 열려요 | 한/영·대소문자·공백 확인. 정말 잊었다면 복구할 수 없어요(설계상 서버에 열쇠가 없음). |
+| 잠금 화면이 안 뜨고 그냥 열려요 | 그 방에 아직 비밀번호를 설정하지 않았어요. `⚙️ 설정 → 방 잠금`에서 설정하세요. |
 | 글자가 네모로 보여요 | 인터넷이 막혀 Google Fonts를 못 불러온 경우. 시스템 한글 폰트로 대체돼요. |
 
-## 7. (선택) Firebase도 쓸 수 있어요
+## 9. (선택) Firebase도 쓸 수 있어요
 
 `db.js`에는 같은 인터페이스의 Firebase Realtime Database 어댑터도 들어 있어요.
 `config.js`의 `firebase` 값을 채우고 Supabase 값을 비우면 Firebase로 연결됩니다. (지금 기본값은 Supabase예요.)
