@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#FFF6EC">
+  <title>🎀 치이카와 합동 피클 비서실</title>
+  <meta name="description" content="피클들이 함께 쓰는 아기자기한 실시간 합동 비서실 — 출근 현황판, 포스트잇 보드, 한마디.">
+  <meta property="og:title" content="🎀 치이카와 합동 피클 비서실">
+  <meta property="og:description" content="출근 현황판 · 포스트잇 · 한마디를 실시간으로 함께 쓰는 피클들의 아지트">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='36' r='22' fill='%23FFFDF8' stroke='%235A4638' stroke-width='3'/%3E%3Cellipse cx='16' cy='18' rx='9' ry='11' fill='%23FFFDF8' stroke='%235A4638' stroke-width='3'/%3E%3Cellipse cx='48' cy='18' rx='9' ry='11' fill='%23FFFDF8' stroke='%235A4638' stroke-width='3'/%3E%3Cellipse cx='24' cy='36' rx='3' ry='4' fill='%235A4638'/%3E%3Cellipse cx='40' cy='36' rx='3' ry='4' fill='%235A4638'/%3E%3Cellipse cx='17' cy='44' rx='5' ry='3' fill='%23FFB3C6'/%3E%3Cellipse cx='47' cy='44' rx='5' ry='3' fill='%23FFB3C6'/%3E%3Cpath d='M28 42 q4 4 8 0' fill='none' stroke='%235A4638' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Gowun+Dodum&family=Jua&family=Gaegu:wght@400;700&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="bg-deco" aria-hidden="true">
+    <span class="blob blob-1"></span>
+    <span class="blob blob-2"></span>
+    <span class="blob blob-3"></span>
+    <span class="blob blob-4"></span>
+  </div>
+
+  <a class="skip-link" href="#officeMain">본문으로 바로 가기</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+    <div class="brand">
+      <span class="brand-mark" id="brandMark" aria-hidden="true"></span>
+      <div class="brand-text">
+        <p class="brand-kicker">🎀 피클들의 아지트</p>
+        <h1 class="brand-title">합동 비서실</h1>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button class="room-chip" id="roomChip" type="button" title="초대 링크 복사하기">
+        <span class="room-chip-icon" aria-hidden="true">🏠</span>
+        <span class="room-chip-name" id="roomChipName">비서실</span>
+      </button>
+      <button class="conn-badge" id="connBadge" type="button" aria-live="polite" title="연결 설정 열기">
+        <span class="conn-dot" aria-hidden="true"></span>
+        <span class="conn-label" id="connLabel">데모 모드</span>
+      </button>
+      <button class="icon-btn" id="settingsBtn" type="button" aria-label="설정 열기" title="설정">⚙️</button>
+    </div>
+    </div>
+  </header>
+
+  <main id="officeMain">
+    <section class="hero" aria-labelledby="heroTitle">
+      <div class="hero-copy">
+        <p class="hero-eyebrow">오늘도 사이좋게, 조금씩</p>
+        <h2 class="hero-title" id="heroTitle">우리끼리 쓰는<br>다정한 비서실</h2>
+        <p class="hero-desc">
+          피클들이 모여 할 일을 나누고, 소식을 붙이고, 한마디씩 남기는 곳이에요.
+          같은 링크로 들어오면 모두의 화면이 실시간으로 함께 움직여요.
+        </p>
+        <div class="hero-actions">
+          <button class="primary-btn" id="inviteBtn" type="button">🔗 초대 링크 복사</button>
+          <button class="ghost-btn" id="heroSettingsBtn" type="button">⚙️ 연결 설정</button>
+        </div>
+        <p class="hero-room">방 코드 <code id="heroRoomCode">chii-house</code> · <span id="heroRoomState">데모 모드로 놀아보는 중</span></p>
+      </div>
+
+      <div class="hero-scene" aria-hidden="true">
+        <div class="speech-bubble" id="heroSpeech">오늘도 화이팅이에요!</div>
+        <div class="hero-mascots">
+          <div class="hero-mascot hero-mascot-a" data-char="bora"></div>
+          <div class="hero-mascot hero-mascot-b" data-char="mochi"></div>
+          <div class="hero-mascot hero-mascot-c" data-char="tori"></div>
+        </div>
+        <div class="hero-shelf"></div>
+        <span class="sparkle sparkle-1">✦</span>
+        <span class="sparkle sparkle-2">✧</span>
+        <span class="sparkle sparkle-3">✦</span>
+      </div>
+    </section>
+
+    <div class="office-grid">
+      <!-- 1. 출근 현황판 -->
+      <section class="panel panel-members" aria-labelledby="membersTitle">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title" id="membersTitle"><span aria-hidden="true">🗂️</span> 출근 현황판</h2>
+            <p class="panel-sub">우리 비서실에 나와 있는 피클들이에요</p>
+          </div>
+          <span class="pill-count" id="memberCount">0명 출근</span>
+        </div>
+
+        <div class="me-card" id="meCard">
+          <div class="me-avatar" id="meAvatar"></div>
+          <div class="me-body">
+            <div class="me-name-row">
+              <span class="me-name" id="meName">나</span>
+              <span class="tag-me">내 자리</span>
+            </div>
+            <div class="status-chips" id="statusChips" role="group" aria-label="내 상태 바꾸기"></div>
+            <label class="sr-only" for="meMessage">상태 메시지</label>
+            <input class="status-message" id="meMessage" type="text" maxlength="40" placeholder="상태 메시지 (예: 커피 타임♡)" autocomplete="off">
+          </div>
+          <button class="ghost-btn tiny" id="editProfileBtn" type="button">프로필</button>
+        </div>
+
+        <ul class="member-grid" id="memberGrid" aria-live="polite"></ul>
+        <p class="empty-hint" id="memberEmpty" hidden>아직 함께하는 피클이 없어요. 초대 링크를 보내 볼까요? 🎀</p>
+      </section>
+
+      <!-- 2. 포스트잇 보드 -->
+      <section class="panel panel-notes" aria-labelledby="notesTitle">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title" id="notesTitle"><span aria-hidden="true">📌</span> 포스트잇 보드</h2>
+            <p class="panel-sub">할 일 · 공지 · 메모를 붙이고 체크해요</p>
+          </div>
+          <span class="pill-count" id="noteCount">0장</span>
+        </div>
+
+        <form class="note-form" id="noteForm" autocomplete="off">
+          <label class="sr-only" for="noteText">포스트잇 내용</label>
+          <textarea id="noteText" rows="2" maxlength="200" placeholder="할 일이나 공지를 적어 주세요! (예: 금요일 3시 회의 준비)"></textarea>
+          <div class="note-form-row">
+            <div class="tag-picker" id="tagPicker" role="group" aria-label="태그 고르기"></div>
+            <button class="primary-btn" type="submit">붙이기</button>
+          </div>
+        </form>
+
+        <div class="note-filters" id="noteFilters" role="group" aria-label="포스트잇 필터"></div>
+        <div class="note-grid" id="noteGrid" aria-live="polite"></div>
+        <p class="empty-hint" id="noteEmpty" hidden>보드가 비어 있어요. 첫 포스트잇을 붙여 보세요! ✨</p>
+      </section>
+
+      <!-- 3. 한마디 -->
+      <section class="panel panel-chat" aria-labelledby="chatTitle">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title" id="chatTitle"><span aria-hidden="true">💬</span> 한마디</h2>
+            <p class="panel-sub">짧은 안부와 응원을 남겨요</p>
+          </div>
+          <span class="pill-count" id="chatCount">0개</span>
+        </div>
+
+        <div class="chat-list" id="chatList" aria-live="polite"></div>
+        <p class="empty-hint chat-empty" id="chatEmpty" hidden>첫 한마디의 주인공이 되어 볼까요? 💌</p>
+
+        <div class="chat-quick" id="chatQuick" role="group" aria-label="빠른 한마디"></div>
+
+        <form class="chat-form" id="chatForm" autocomplete="off">
+          <label class="sr-only" for="chatInput">한마디 입력</label>
+          <input id="chatInput" type="text" maxlength="200" placeholder="한마디 남기기… (Enter로 전송)">
+          <button class="send-btn" type="submit" aria-label="보내기">💌</button>
+        </form>
+      </section>
+    </div>
+
+    <section class="invite-band" aria-label="초대">
+      <div class="invite-copy">
+        <h2>🤝 친구 피클을 초대해요</h2>
+        <p>아래 링크를 보내면 같은 방으로 바로 들어와요. 링크를 아는 사람만 함께 쓸 수 있어요.</p>
+      </div>
+      <div class="invite-actions">
+        <input class="invite-input" id="inviteInput" type="text" readonly aria-label="초대 링크">
+        <button class="primary-btn" id="copyInviteBtn" type="button">복사</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p><strong>합동 비서실</strong> · 치이카와 감성의 오리지널 마스코트와 함께 🎀</p>
+    <p class="footer-sub">정적 웹페이지라 GitHub Pages에 그대로 올릴 수 있어요. Supabase를 연결하면 어디서든 실시간으로 함께 써요.</p>
+  </footer>
+
+  <!-- ───────────────── 온보딩 ───────────────── -->
+  <div class="modal" id="onboardModal" hidden>
+    <div class="modal-card modal-onboard" role="dialog" aria-modal="true" aria-labelledby="onboardTitle">
+      <div class="onboard-art" id="onboardArt" aria-hidden="true"></div>
+      <h2 id="onboardTitle">어서 오세요, 합동 비서실에!</h2>
+      <p class="modal-sub">피클 이름과 캐릭터를 골라 주세요. 나중에 언제든 바꿀 수 있어요.</p>
+      <label class="field">
+        <span>내 피클 이름</span>
+        <input id="onboardName" type="text" maxlength="12" placeholder="예: 뚠뚠">
+      </label>
+      <div class="char-picker" id="charPicker" role="group" aria-label="캐릭터 고르기"></div>
+      <button class="primary-btn wide" id="onboardStart" type="button">비서실 들어가기 🎀</button>
+      <p class="hint" id="onboardRoomHint"></p>
+    </div>
+  </div>
+
+  <!-- ───────────────── 설정 ───────────────── -->
+  <div class="modal" id="settingsModal" hidden>
+    <div class="modal-card modal-settings" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <header class="modal-head">
+        <h2 id="settingsTitle">⚙️ 비서실 설정</h2>
+        <button class="icon-btn modal-close" type="button" data-close="settingsModal" aria-label="닫기">✕</button>
+      </header>
+
+      <div class="modal-body">
+        <section class="setting-block">
+          <h3>내 프로필</h3>
+          <div class="profile-row">
+            <div class="profile-preview" id="profilePreview"></div>
+            <div class="profile-fields">
+              <label class="field compact">
+                <span>이름</span>
+                <input id="profileName" type="text" maxlength="12" autocomplete="off">
+              </label>
+              <div class="char-picker small" id="profileCharPicker" role="group" aria-label="캐릭터 바꾸기"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="setting-block">
+          <h3>실시간 연결</h3>
+          <div class="provider-switch" role="radiogroup" aria-label="저장 방식">
+            <label class="provider-option">
+              <input type="radio" name="provider" value="demo">
+              <span><strong>🧪 데모 모드</strong><small>이 브라우저에만 저장 · 설정 없이 바로 사용</small></span>
+            </label>
+            <label class="provider-option">
+              <input type="radio" name="provider" value="supabase">
+              <span><strong>⚡ Supabase</strong><small>Realtime DB · 여러 기기 실시간 동기화</small></span>
+            </label>
+          </div>
+
+          <div class="supabase-settings" id="supabaseSettings" hidden>
+            <p class="hint">
+              Supabase → <strong>Settings → API</strong> 에서 Project URL과 anon public 키를 복사해 넣어 주세요.
+              테이블은 SQL Editor에서 <code>supabase_setup.sql</code>을 한 번 실행하면 만들어져요.
+            </p>
+            <label class="field compact">
+              <span>Project URL</span>
+              <input id="supabaseUrlInput" type="url" placeholder="https://abcdefghijkl.supabase.co" autocomplete="off" spellcheck="false">
+            </label>
+            <label class="field compact">
+              <span>anon public key</span>
+              <input id="supabaseKeyInput" type="text" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6…" autocomplete="off" spellcheck="false">
+            </label>
+            <div class="row">
+              <button class="primary-btn" id="applySupabaseBtn" type="button">저장하고 연결</button>
+              <button class="ghost-btn" id="demoBtn" type="button">데모로 돌아가기</button>
+            </div>
+            <p class="conn-note" id="supabaseNote"></p>
+            <details class="rules">
+              <summary>테이블 만들기 (SQL 한 번에)</summary>
+              <pre>create table if not exists public.pickle_items (
+  id text primary key, room text not null, kind text not null,
+  data jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.pickle_items enable row level security;
+create policy "read" on public.pickle_items for select using (true);
+create policy "insert" on public.pickle_items for insert with check (true);
+create policy "update" on public.pickle_items for update using (true);
+create policy "delete" on public.pickle_items for delete using (true);
+
+alter publication supabase_realtime add table public.pickle_items;</pre>
+              <p class="hint">전체 SQL은 <code>supabase_setup.sql</code> 파일에 있어요. 링크를 아는 사람은 누구나 읽고 쓸 수 있는 정책이니, 민감한 정보는 올리지 마세요.</p>
+            </details>
+          </div>
+        </section>
+
+        <section class="setting-block">
+          <h3>방 이름과 초대</h3>
+          <div class="field-row">
+            <label class="sr-only" for="roomNameInput">방 이름</label>
+            <input id="roomNameInput" type="text" maxlength="24" placeholder="방 이름 (예: 우리집 비서실)">
+            <button class="ghost-btn" id="saveRoomNameBtn" type="button">저장</button>
+          </div>
+          <div class="field-row">
+            <label class="sr-only" for="settingsInviteInput">초대 링크</label>
+            <input id="settingsInviteInput" type="text" readonly>
+            <button class="ghost-btn" id="settingsCopyBtn" type="button">복사</button>
+          </div>
+          <p class="hint">방 코드는 주소의 <code>?room=</code> 값이에요. 코드를 바꾸면 다른 방이 열려요.</p>
+          <button class="ghost-btn" id="newRoomBtn" type="button">🎲 새 방 만들기</button>
+        </section>
+
+        <section class="setting-block">
+          <h3>데이터</h3>
+          <div class="row">
+            <button class="ghost-btn" id="exportBtn" type="button">JSON으로 내려받기</button>
+            <button class="ghost-btn danger" id="clearDemoBtn" type="button">예시 데이터 지우기</button>
+          </div>
+          <p class="hint">‘예시 데이터 지우기’는 데모용 샘플만 지워요. 우리가 남긴 글은 그대로 남아요.</p>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- ───────────────── 확인 대화상자 ───────────────── -->
+  <div class="modal" id="dialogModal" hidden>
+    <div class="modal-card modal-dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+      <h2 id="dialogTitle">확인</h2>
+      <p id="dialogText"></p>
+      <label class="field" id="dialogField" hidden>
+        <span id="dialogFieldLabel">입력</span>
+        <input id="dialogInput" type="text" maxlength="40">
+      </label>
+      <div class="row end">
+        <button class="ghost-btn" id="dialogCancelBtn" type="button">취소</button>
+        <button class="primary-btn" id="dialogOkBtn" type="button">확인</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script src="config.js"></script>
+  <script src="mascots.js"></script>
+  <script src="db.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
