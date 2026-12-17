@@ -17,6 +17,7 @@
     supabase: 'pickle-office:supabase',
     firebase: 'pickle-office:firebase',
     roomName: 'pickle-office:room-name:',
+    roomKey: 'pickle-office:room-key:',
     seeded: 'pickle-office:seeded:',
     lockPrompted: 'pickle-office:lock-prompted:'
   };
@@ -56,6 +57,9 @@
     heartbeat: null,
     messageTimer: null,
     key: null,
+    roomKey: '',
+    lockMode: 'unlock',
+    autoUnlockTried: false,
     roomLocked: false,
     plain: {},
     plainCache: {},
@@ -199,6 +203,33 @@
     return roomId.replace(/-/g, ' ');
   }
 
+  /* 방 정보 항목의 id. pickle_items 의 pk 는 id 하나뿐이라 방마다 다른 id 를 쓴다.
+   * (chii-house 는 예전부터 쓰던 id 'room' 을 그대로 쓴다.) */
+  function roomItemId() {
+    return state.room === 'chii-house' ? 'room' : 'room:' + state.room;
+  }
+
+  /* ── 방 키(x-room-key) ────────────────────────────────────────
+   * Supabase RLS 는 요청 헤더 x-room-key 의 SHA-256 해시가 room_keys 와
+   * 일치하는 방만 읽고 쓸 수 있게 한다. 키는 공개 소스에 두지 않고
+   * 이 브라우저의 localStorage 에만 기억한다. */
+
+  function savedRoomKey(roomId) {
+    try { return window.localStorage.getItem(LS.roomKey + roomId) || ''; } catch (e) { return ''; }
+  }
+
+  function rememberRoomKey(roomId, key) {
+    try { window.localStorage.setItem(LS.roomKey + roomId, key); } catch (e) { /* noop */ }
+  }
+
+  function forgetRoomKey(roomId) {
+    try { window.localStorage.removeItem(LS.roomKey + roomId); } catch (e) { /* noop */ }
+  }
+
+  function needsRoomKey() {
+    return activeBackend().type === 'supabase';
+  }
+
   function activeSupabaseConfig() {
     var saved = Store.normalizeSupabaseConfig(readJSON(LS.supabase));
     if (Store.isSupabaseConfigured(saved)) return saved;
@@ -239,7 +270,7 @@
     badge.className = 'conn-badge state-' + next.state;
     if (next.state === 'connected') {
       label.textContent = '실시간 연결됨';
-      badge.title = (next.provider === 'supabase' ? 'Supabase Realtime · ' : 'Firebase · ') + (next.detail || '') + ' · 눌러서 설정';
+      badge.title = (next.provider === 'supabase' ? 'Supabase · ' : 'Firebase · ') + (next.detail || '') + ' · 눌러서 설정';
     } else if (next.state === 'connecting') {
       label.textContent = '연결 중…';
       badge.title = '실시간 DB에 연결하는 중이에요';
@@ -276,7 +307,14 @@
     var store;
     if (backend.type === 'supabase') {
       setConn({ state: 'connecting', provider: 'supabase', message: 'Supabase에 연결하는 중…' });
-      store = Store.createSupabaseStore(state.room, backend.config);
+      if (!state.roomKey) {
+        // 방 키가 없으면 RLS 가 아무 행도 돌려주지 않는다 → 키 화면을 먼저 띄운다.
+        if (needsRoomKey()) {
+          showLockScreen('key');
+          return Promise.resolve();
+        }
+      }
+      store = Store.createSupabaseStore(state.room, Object.assign({}, backend.config, { roomKey: state.roomKey || '' }));
     } else if (backend.type === 'firebase') {
       setConn({ state: 'connecting', provider: 'firebase', message: 'Firebase에 연결하는 중…' });
       store = Store.createFirebaseStore(state.room, backend.config);
@@ -307,6 +345,8 @@
   function handleItems(items) {
     state.items = items || {};
     state.itemsLoaded = true;
+    var rid = roomItemId();
+    if (rid !== 'room' && state.items[rid] && !state.items.room) state.items.room = state.items[rid];
     var roomItem = state.items.room;
     state.roomLocked = !!(roomItem && roomItem.locked);
     if (roomItem && roomItem.name) {
@@ -321,7 +361,14 @@
     ensureMyPresence(false);
 
     if (state.roomLocked && !state.key) {
-      showLockScreen();
+      if (state.roomKey && !state.autoUnlockTried) {
+        // 방 키와 방 비밀번호가 같으면(치이네 방) 방 키로 바로 잠금을 푼다.
+        state.autoUnlockTried = true;
+        tryAutoUnlock();
+        renderAll();
+        return;
+      }
+      showLockScreen('unlock');
       renderAll();
       return;
     }
@@ -413,7 +460,7 @@
     if (state.items.room) return;
     if (state.conn.state === 'connecting') return;
     state.store.put({
-      id: 'room',
+      id: roomItemId(),
       kind: 'room',
       name: state.roomName || defaultRoomName(state.room),
       createdAt: Date.now()
@@ -534,20 +581,54 @@
     }
   }
 
-  function showLockScreen() {
+  var LOCK_TEXT = {
+    key: {
+      kicker: '🔐 방 키 확인',
+      title: '방 키를 넣어 주세요',
+      sub: '이 방의 데이터는 방 키를 아는 사람만 읽고 쓸 수 있어요. 입력한 키는 이 브라우저에만 기억돼요.',
+      label: '방 키 (방 비밀번호)',
+      placeholder: '방 키',
+      submit: '🔓 확인하고 들어가기',
+      foot: '방 키를 모르면 방에 들어갈 수 없어요. 방을 만든 사람에게 물어보세요.'
+    },
+    unlock: {
+      kicker: '🔒 부부 전용 비서실',
+      title: '비밀번호를 넣어 주세요',
+      sub: '우리 둘만 보는 방이에요. 비밀번호는 이 기기에서만 쓰고, 서버에는 암호문만 저장돼요.',
+      label: '방 비밀번호',
+      placeholder: '비밀번호',
+      submit: '🔓 잠금 해제',
+      foot: '비밀번호를 잊으면 우리 둘도 열 수 없어요. 메모해 두세요 💗'
+    }
+  };
+
+  function showLockScreen(mode) {
     var el = $('lockScreen');
     if (!el) return;
+    var m = mode === 'key' ? 'key' : 'unlock';
+    state.lockMode = m;
+    el.dataset.mode = m;
+    var text = LOCK_TEXT[m];
     var wasHidden = el.hidden;
     el.hidden = false;
     document.body.classList.add('is-locked');
-    if (!wasHidden) return;
+    var setText = function (id, value) { var n = $(id); if (n) n.textContent = value; };
+    setText('lockKicker', text.kicker);
+    setText('lockTitle', text.title);
+    setText('lockSub', text.sub);
+    setText('lockFoot', text.foot);
+    setText('lockPasswordLabel', text.label);
+    setText('lockSubmitBtn', text.submit);
+    var input = $('lockPassword');
+    if (input) input.placeholder = text.placeholder;
+    if (!wasHidden && el.dataset.shownMode === m) return;
+    el.dataset.shownMode = m;
     var nameEl = $('lockRoomName');
     if (nameEl) nameEl.textContent = state.roomName || defaultRoomName(state.room);
     setLockError('');
-    var pw = $('lockPassword');
-    if (pw) {
-      pw.value = '';
-      window.setTimeout(function () { try { pw.focus(); } catch (e) { /* noop */ } }, 150);
+    if (input) {
+      input.value = '';
+      window.setTimeout(function () { try { input.focus(); } catch (e) { /* noop */ } }, 150);
     }
   }
 
@@ -593,6 +674,60 @@
     if (lockBtn) lockBtn.hidden = !(state.roomLocked && state.key);
     var changeBtn = $('changePwBtn');
     if (changeBtn) changeBtn.hidden = !(state.roomLocked && state.key);
+  }
+
+  /** 방 키를 서버에 확인하고, 맞으면 이 브라우저에 기억한 뒤 연결한다. */
+  function submitRoomKey(keyValue) {
+    var key = String(keyValue || '').trim();
+    if (!key) { setLockError('방 키를 넣어 주세요.'); return Promise.resolve(false); }
+    var cfg = activeSupabaseConfig();
+    if (!cfg) { setLockError('Supabase 설정이 없어요.'); return Promise.resolve(false); }
+    var btn = $('lockSubmitBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '확인 중…'; }
+    return Store.checkRoomKey(state.room, cfg, key).then(function (ok) {
+      if (btn) { btn.disabled = false; btn.textContent = LOCK_TEXT.key.submit; }
+      if (!ok) {
+        setLockError('방 키가 맞지 않아요. 다시 확인해 주세요.');
+        return false;
+      }
+      rememberRoomKey(state.room, key);
+      state.roomKey = key;
+      state.autoUnlockTried = false;
+      state.key = null;
+      state.plain = {};
+      state.plainCache = {};
+      setLockError('');
+      hideLockScreen();
+      return startOnline().then(function () { return true; });
+    }).catch(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = LOCK_TEXT.key.submit; }
+      setLockError(err && err.message ? err.message : '방 키를 확인하지 못했어요.');
+      return false;
+    });
+  }
+
+  /** 방이 E2E 잠금 상태이고 방 키가 곧 그 비밀번호면 자동으로 잠금을 푼다. */
+  function tryAutoUnlock() {
+    var room = state.items.room;
+    if (!room || !room.locked || !state.roomKey) return Promise.resolve(false);
+    if (!C || !C.supported()) return Promise.resolve(false);
+    return C.unlockWithPassword(state.roomKey, room).then(function (key) {
+      if (!key) {
+        showLockScreen('unlock');
+        renderAll();
+        return false;
+      }
+      state.key = key;
+      state.decryptWarned = false;
+      setLockError('');
+      hideLockScreen();
+      return decryptAll(state.items).then(function () {
+        renderAll();
+        toast('잠금을 풀었어요 🔓', 'good');
+        if (!state.me) openModal('onboardModal');
+        return true;
+      });
+    });
   }
 
   function unlockWithPassword(password) {
@@ -671,7 +806,7 @@
       state.key = lock.key;
       return encryptExisting(lock.key, null).then(function () {
         var next = Object.assign({}, room, {
-          id: 'room',
+          id: roomItemId(),
           kind: 'room',
           name: room.name || state.roomName || defaultRoomName(state.room),
           createdAt: room.createdAt || Date.now(),
@@ -1052,6 +1187,16 @@
     if (roomNameInput && document.activeElement !== roomNameInput) {
       roomNameInput.value = state.roomName || defaultRoomName(state.room);
     }
+    var roomKeyNote = $('roomKeyNote');
+    if (roomKeyNote) {
+      if (needsRoomKey()) {
+        roomKeyNote.textContent = state.roomKey
+          ? '🔐 이 방은 방 키로 보호되고 있어요. 방 키는 이 브라우저에만 저장돼요. 키를 바꾸려면 새 방 키를 넣고 확인해 주세요.'
+          : '🔐 이 방은 방 키가 필요해요. 방 키를 넣어 주세요.';
+      } else {
+        roomKeyNote.textContent = '데모 모드에서는 방 키가 필요 없어요. Supabase에 연결하면 방 키로 방을 보호해요.';
+      }
+    }
     var note = $('supabaseNote');
     if (note) {
       var saved = Store.normalizeSupabaseConfig(readJSON(LS.supabase));
@@ -1410,7 +1555,7 @@
     state.roomName = name;
     try { window.localStorage.setItem(LS.roomName + state.room, name); } catch (e) { /* noop */ }
     var prev = state.items.room || {};
-    var next = Object.assign({}, prev, { id: 'room', kind: 'room', name: name, createdAt: prev.createdAt || Date.now() });
+    var next = Object.assign({}, prev, { id: roomItemId(), kind: 'room', name: name, createdAt: prev.createdAt || Date.now() });
     state.store.put(next).catch(function () {
       toast('방 이름을 저장하지 못했어요.', 'warn');
     });
@@ -1460,17 +1605,40 @@
       input: true,
       inputLabel: '방 이름',
       placeholder: '예: 우리집 비서실',
-      okText: '만들기'
+      okText: '다음'
     }).then(function (name) {
       if (!name) return;
       var clean = String(name).trim().slice(0, 24);
       var id = Store.sanitizeRoom(clean);
       if (!id || id.length < 2) id = Store.randomRoomId();
-      try { window.localStorage.setItem(LS.roomName + id, clean); } catch (e) { /* noop */ }
-      var url = new URL(window.location.href);
-      url.search = '?room=' + encodeURIComponent(id);
-      url.hash = '';
-      window.location.href = url.toString();
+      var go = function (key) {
+        try { window.localStorage.setItem(LS.roomName + id, clean); } catch (e) { /* noop */ }
+        if (key) rememberRoomKey(id, key);
+        var url = new URL(window.location.href);
+        url.search = '?room=' + encodeURIComponent(id);
+        url.hash = '';
+        window.location.href = url.toString();
+      };
+      if (!needsRoomKey()) { go(''); return; }
+      askDialog({
+        title: '새 방의 방 키를 정해 주세요',
+        text: '이 방에 들어갈 때 쓰는 열쇠예요. 4자 이상으로 정하고, 함께 쓸 사람에게는 따로 알려 주세요. (초대 링크에는 키가 들어가지 않아요.)',
+        input: true,
+        inputLabel: '방 키',
+        placeholder: '4자 이상',
+        okText: '방 만들기'
+      }).then(function (key) {
+        if (!key) return;
+        key = String(key).trim();
+        if (key.length < 4) { toast('방 키는 4자 이상으로 정해 주세요.', 'warn'); return; }
+        var cfg = activeSupabaseConfig();
+        Store.registerRoomKey(id, cfg, key).then(function (ok) {
+          if (!ok) { toast('이미 쓰이고 있는 방 코드예요. 다른 방 이름으로 만들어 주세요.', 'warn'); return; }
+          go(key);
+        }).catch(function (err) {
+          toast(err && err.message ? err.message : '새 방을 만들지 못했어요.', 'warn');
+        });
+      });
     });
   }
 
@@ -1582,8 +1750,12 @@
         ev.preventDefault();
         var input = $('lockPassword');
         var pw = input ? input.value : '';
-        if (!pw) { setLockError('비밀번호를 넣어 주세요.'); return; }
-        unlockWithPassword(pw);
+        if (!pw) {
+          setLockError(state.lockMode === 'key' ? '방 키를 넣어 주세요.' : '비밀번호를 넣어 주세요.');
+          return;
+        }
+        if (state.lockMode === 'key') submitRoomKey(pw);
+        else unlockWithPassword(pw);
       });
     }
     var setLockForm = $('setLockForm');
@@ -1638,6 +1810,33 @@
     });
 
     $('applySupabaseBtn').addEventListener('click', applySupabaseFromInput);
+    var applyRoomKeyBtn = $('applyRoomKeyBtn');
+    if (applyRoomKeyBtn) {
+      applyRoomKeyBtn.addEventListener('click', function () {
+        var input = $('roomKeyInput');
+        var key = input ? input.value.trim() : '';
+        if (!key) { toast('방 키를 적어 주세요.', 'warn'); return; }
+        if (!needsRoomKey()) { toast('Supabase 연결일 때만 방 키를 쓸 수 있어요.', 'warn'); return; }
+        var cfg = activeSupabaseConfig();
+        if (!cfg) { toast('Supabase 설정이 없어요.', 'warn'); return; }
+        Store.checkRoomKey(state.room, cfg, key).then(function (ok) {
+          if (!ok) { toast('방 키가 맞지 않아요. 다시 확인해 주세요.', 'warn'); return; }
+          rememberRoomKey(state.room, key);
+          state.roomKey = key;
+          state.autoUnlockTried = false;
+          state.key = null;
+          state.plain = {};
+          state.plainCache = {};
+          if (input) input.value = '';
+          closeModal('settingsModal');
+          hideLockScreen();
+          toast('방 키를 저장했어요 🔐', 'good');
+          startOnline();
+        }).catch(function (err) {
+          toast(err && err.message ? err.message : '방 키를 확인하지 못했어요.', 'warn');
+        });
+      });
+    }
     $('demoBtn').addEventListener('click', function () { switchToDemo(); });
     $('saveRoomNameBtn').addEventListener('click', saveRoomName);
     $('roomNameInput').addEventListener('keydown', function (ev) {
@@ -1773,6 +1972,18 @@
     }, 22000);
   }
 
+  function startOnline() {
+    return connect().then(function () {
+      renderAll();
+      if (!state.me) {
+        if (!(state.roomLocked && !state.key)) openModal('onboardModal');
+      } else {
+        ensureRoomItem();
+        if (!state.roomLocked) maybePromptLockSetup();
+      }
+    });
+  }
+
   function boot() {
     state.room = resolveRoom();
     try { window.localStorage.setItem(LS.room, state.room); } catch (e) { /* noop */ }
@@ -1798,15 +2009,30 @@
       window.history.replaceState(null, '', url.toString());
     }
 
-    connect().then(function () {
-      renderAll();
-      if (!state.me) {
-        if (!(state.roomLocked && !state.key)) openModal('onboardModal');
+    if (needsRoomKey()) {
+      var saved = savedRoomKey(state.room);
+      if (saved) {
+        state.roomKey = saved;
+        var cfg = activeSupabaseConfig();
+        Store.checkRoomKey(state.room, cfg, saved).then(function (ok) {
+          if (ok) { startOnline(); return; }
+          forgetRoomKey(state.room);
+          state.roomKey = '';
+          showLockScreen('key');
+          setLockError('저장된 방 키가 맞지 않아요. 방 키를 다시 넣어 주세요.');
+          renderAll();
+        }).catch(function () {
+          // 네트워크 문제 등으로 확인하지 못하면 일단 연결을 시도한다.
+          startOnline();
+        });
       } else {
-        ensureRoomItem();
-        if (!state.roomLocked) maybePromptLockSetup();
+        showLockScreen('key');
+        renderAll();
       }
-    });
+      return;
+    }
+
+    startOnline();
   }
 
   if (document.readyState === 'loading') {

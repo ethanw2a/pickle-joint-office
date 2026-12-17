@@ -437,20 +437,18 @@
             <p class="conn-note" id="supabaseNote"></p>
             <details class="rules">
               <summary>테이블 만들기 (SQL 한 번에)</summary>
-              <pre>create table if not exists public.pickle_items (
-  id text primary key, room text not null, kind text not null,
-  data jsonb not null default '{}'::jsonb,
-  updated_at timestamptz not null default now()
-);
+              <pre>-- 방 키(x-room-key) 해시 보관
+create table public.room_keys (room text primary key, key_hash text not null);
+alter table public.room_keys enable row level security;
+
+-- 요청 헤더 x-room-key 를 SHA-256 으로 비교
+create function public.has_room_access(target_room text)
+returns boolean language plpgsql security definer set search_path = public as $$ ... $$;
 
 alter table public.pickle_items enable row level security;
-create policy "read" on public.pickle_items for select using (true);
-create policy "insert" on public.pickle_items for insert with check (true);
-create policy "update" on public.pickle_items for update using (true);
-create policy "delete" on public.pickle_items for delete using (true);
-
-alter publication supabase_realtime add table public.pickle_items;</pre>
-              <p class="hint">전체 SQL은 <code>supabase_setup.sql</code> 파일에 있어요. 링크를 아는 사람은 누구나 읽고 쓸 수 있는 정책이니, 민감한 정보는 올리지 마세요.</p>
+create policy "pickle_items read" on public.pickle_items for select
+  to anon, authenticated using (public.has_room_access(room));</pre>
+              <p class="hint">전체 SQL은 <code>supabase_setup.sql</code> 파일에 있어요. 이제는 방 키(<code>x-room-key</code> 헤더)가 맞는 방만 읽고 쓸 수 있어요.</p>
             </details>
           </div>
         </section>
@@ -467,8 +465,19 @@ alter publication supabase_realtime add table public.pickle_items;</pre>
             <input id="settingsInviteInput" type="text" readonly>
             <button class="ghost-btn" id="settingsCopyBtn" type="button">복사</button>
           </div>
-          <p class="hint">방 코드는 주소의 <code>?room=</code> 값이에요. 코드를 바꾸면 다른 방이 열려요.</p>
+          <p class="hint">방 코드는 주소의 <code>?room=</code> 값이에요. 코드를 바꾸면 다른 방이 열려요. 초대 링크에는 방 키가 들어가지 않으니 방 키는 따로 알려 주세요.</p>
           <button class="ghost-btn" id="newRoomBtn" type="button">🎲 새 방 만들기</button>
+        </section>
+
+        <section class="setting-block">
+          <h3>🔐 방 키 (방 접근 비밀번호)</h3>
+          <p class="hint" id="roomKeyNote">이 방은 방 키가 필요해요. 방 키는 공개 소스에 저장되지 않고 이 브라우저에만 기억돼요.</p>
+          <div class="field-row">
+            <label class="sr-only" for="roomKeyInput">방 키</label>
+            <input id="roomKeyInput" type="password" autocomplete="off" placeholder="방 키 (방 비밀번호)">
+            <button class="ghost-btn" id="applyRoomKeyBtn" type="button">확인하고 저장</button>
+          </div>
+          <p class="hint">키 없이 외부에서 이 방의 데이터를 읽거나 지울 수 없어요. 방 키를 바꾸려면 새 방을 만드는 방식을 써 주세요.</p>
         </section>
 
         <section class="setting-block">
@@ -513,19 +522,19 @@ alter publication supabase_realtime add table public.pickle_items;</pre>
   <div class="lock-screen" id="lockScreen" hidden>
     <div class="lock-card" role="dialog" aria-modal="true" aria-labelledby="lockTitle">
       <div class="lock-art" id="lockArt" aria-hidden="true"></div>
-      <p class="lock-kicker">🔒 부부 전용 비서실</p>
+      <p class="lock-kicker" id="lockKicker">🔒 부부 전용 비서실</p>
       <h2 id="lockTitle">비밀번호를 넣어 주세요</h2>
       <p class="lock-room-name" id="lockRoomName">치이네 비서실</p>
-      <p class="modal-sub">우리 둘만 보는 방이에요. 비밀번호는 이 기기에서만 쓰고, 서버에는 암호문만 저장돼요.</p>
+      <p class="modal-sub" id="lockSub">우리 둘만 보는 방이에요. 비밀번호는 이 기기에서만 쓰고, 서버에는 암호문만 저장돼요.</p>
       <form id="lockForm" autocomplete="off">
         <label class="field">
-          <span>방 비밀번호</span>
+          <span id="lockPasswordLabel">방 비밀번호</span>
           <input id="lockPassword" type="password" autocomplete="current-password" placeholder="비밀번호">
         </label>
         <p class="lock-error" id="lockError" hidden></p>
         <button class="primary-btn wide" id="lockSubmitBtn" type="submit">🔓 잠금 해제</button>
       </form>
-      <p class="lock-foot">비밀번호를 잊으면 우리 둘도 열 수 없어요. 메모해 두세요 💗</p>
+      <p class="lock-foot" id="lockFoot">비밀번호를 잊으면 우리 둘도 열 수 없어요. 메모해 두세요 💗</p>
     </div>
   </div>
 

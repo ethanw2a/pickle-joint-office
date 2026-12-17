@@ -17,6 +17,7 @@
   var SDK_BASE = 'https://www.gstatic.com/firebasejs/' + FIREBASE_VERSION + '/';
   var SUPABASE_SDK = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js';
   var SUPABASE_TABLE = 'pickle_items';
+  var POLL_MS = 4000;
   var scriptPromises = {};
 
   function loadScript(src) {
@@ -184,6 +185,11 @@
     var onItems = null;
     var onStatus = null;
     var stopped = false;
+    var pending = {};
+    var pollTimer = null;
+    var visHandler = null;
+    var lastSig = null;
+    var roomKey = config && config.roomKey ? String(config.roomKey) : '';
 
     function setStatus(next) {
       if (!stopped && onStatus) onStatus(next);
@@ -193,9 +199,58 @@
       if (!stopped && onItems) onItems(Object.assign({}, items));
     }
 
+    function fetchAll(forceEmit) {
+      if (!client) return Promise.reject(new Error('아직 연결되지 않았어요.'));
+      return client.from(SUPABASE_TABLE).select('*').eq('room', room).limit(2000).then(function (res) {
+        if (res && res.error) throw res.error;
+        var rows = res && res.data ? res.data : [];
+        var sig = rows.map(function (r) { return (r && r.id) + '@' + ((r && r.updated_at) || ''); }).sort().join('|');
+        if (!forceEmit && sig === lastSig && !Object.keys(pending).length) return;
+        lastSig = sig;
+        var next = {};
+        rows.forEach(function (row) {
+          if (row && row.id) next[row.id] = rowToItem(row);
+        });
+        Object.keys(pending).forEach(function (id) {
+          if (items[id]) next[id] = items[id];
+          else delete next[id];
+        });
+        items = next;
+        emit();
+      });
+    }
+
+    function startPolling() {
+      if (pollTimer || stopped) return;
+      pollTimer = global.setInterval(function () {
+        if (stopped || !client) return;
+        if (global.document && global.document.visibilityState === 'hidden') return;
+        fetchAll(false).catch(function () { /* 조용히 */ });
+      }, POLL_MS);
+      if (!visHandler && global.document) {
+        visHandler = function () {
+          if (!stopped && global.document.visibilityState === 'visible') {
+            fetchAll(false).catch(function () { /* noop */ });
+          }
+        };
+        global.document.addEventListener('visibilitychange', visHandler);
+      }
+    }
+
+    function stopPolling() {
+      if (pollTimer) global.clearInterval(pollTimer);
+      pollTimer = null;
+      if (visHandler && global.document) {
+        global.document.removeEventListener('visibilitychange', visHandler);
+      }
+      visHandler = null;
+    }
+
     function start(itemsCb, statusCb) {
       onItems = itemsCb;
       onStatus = statusCb;
+      pending = {};
+      lastSig = null;
       setStatus({ state: 'connecting', provider: 'supabase', message: 'Supabase에 연결하는 중…' });
 
       return loadSupabaseSdk()
@@ -203,59 +258,21 @@
           if (!global.supabase || typeof global.supabase.createClient !== 'function') {
             throw new Error('Supabase SDK를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.');
           }
-          client = global.supabase.createClient(config.url, config.anonKey, {
+          var clientOpts = {
             auth: { persistSession: false, autoRefreshToken: false }
-          });
-          return client.from(SUPABASE_TABLE).select('*').eq('room', room).limit(2000);
+          };
+          if (roomKey) clientOpts.global = { headers: { 'x-room-key': roomKey } };
+          client = global.supabase.createClient(config.url, config.anonKey, clientOpts);
+          return fetchAll(true);
         })
-        .then(function (res) {
-          if (res && res.error) throw res.error;
-          items = {};
-          (res && res.data ? res.data : []).forEach(function (row) {
-            if (row && row.id) items[row.id] = rowToItem(row);
-          });
-          emit();
-
-          channel = client.channel('joint-office-' + room);
-          channel.on('postgres_changes', {
-            event: '*',
-            schema: 'public',
-            table: SUPABASE_TABLE,
-            filter: 'room=eq.' + room
-          }, function (payload) {
-            if (!payload) return;
-            if (payload.eventType === 'DELETE') {
-              var oldId = payload.old && payload.old.id;
-              if (oldId) delete items[oldId];
-            } else if (payload.new && payload.new.id) {
-              items[payload.new.id] = rowToItem(payload.new);
-            }
-            emit();
-          });
-
-          channel.subscribe(function (status) {
-            if (stopped) return;
-            if (status === 'SUBSCRIBED') {
-              setStatus({
-                state: 'connected',
-                provider: 'supabase',
-                message: 'Supabase Realtime에 연결됐어요.',
-                detail: hostOf(config.url)
-              });
-            } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-              setStatus({
-                state: 'error',
-                provider: 'supabase',
-                message: '실시간 채널에 연결하지 못했어요. Realtime이 켜져 있는지 확인해 주세요.',
-                detail: hostOf(config.url)
-              });
-            }
-          });
-
+        .then(function () {
+          // Realtime(postgres_changes) 은 커스텀 헤더 x-room-key 를 싣지 못해 RLS 를 통과하지 못한다.
+          // 그래서 4초마다 REST 로 다시 읽어 실시간 동기화를 유지한다.
+          startPolling();
           setStatus({
             state: 'connected',
             provider: 'supabase',
-            message: 'Supabase에 연결됐어요.',
+            message: 'Supabase에 연결됐어요. 4초마다 새로 확인해요.',
             detail: hostOf(config.url)
           });
         });
@@ -264,6 +281,7 @@
     function put(item) {
       if (!client) return Promise.reject(new Error('아직 연결되지 않았어요.'));
       items[item.id] = item;
+      pending[item.id] = true;
       emit();
       return client.from(SUPABASE_TABLE).upsert({
         id: item.id,
@@ -272,23 +290,32 @@
         data: item,
         updated_at: new Date().toISOString()
       }).then(function (res) {
+        delete pending[item.id];
         if (res && res.error) {
           setStatus({ state: 'error', provider: 'supabase', message: supabaseHint(res.error) });
           throw res.error;
         }
         return item;
+      }).catch(function (err) {
+        delete pending[item.id];
+        throw err;
       });
     }
 
     function remove(id) {
       if (!client) return Promise.reject(new Error('아직 연결되지 않았어요.'));
       delete items[id];
+      pending[id] = true;
       emit();
       return client.from(SUPABASE_TABLE).delete().eq('id', id).eq('room', room).then(function (res) {
+        delete pending[id];
         if (res && res.error) {
           setStatus({ state: 'error', provider: 'supabase', message: supabaseHint(res.error) });
           throw res.error;
         }
+      }).catch(function (err) {
+        delete pending[id];
+        throw err;
       });
     }
 
@@ -298,8 +325,12 @@
       start: start,
       put: put,
       remove: remove,
+      refresh: function () { return fetchAll(false); },
       stop: function () {
         stopped = true;
+        stopPolling();
+        pending = {};
+        lastSig = null;
         try {
           if (channel && client) client.removeChannel(channel);
         } catch (e) { /* noop */ }
@@ -316,10 +347,53 @@
     if (code === '42P01' || code === 'PGRST205' || msg.indexOf('does not exist') !== -1 || msg.indexOf('Could not find the table') !== -1) {
       return '테이블을 찾지 못했어요. supabase_setup.sql을 SQL Editor에서 실행해 주세요.';
     }
-    if (code === '42501' || msg.toLowerCase().indexOf('row-level security') !== -1) {
-      return 'RLS 정책이 막고 있어요. supabase_setup.sql의 정책을 확인해 주세요.';
+    if (code === '42501' || msg.toLowerCase().indexOf('row-level security') !== -1 || msg.toLowerCase().indexOf('permission denied') !== -1) {
+      return '방 키(x-room-key)가 맞지 않아 막혔어요. 방 비밀번호를 확인해 주세요.';
     }
     return msg || 'Supabase 요청에 실패했어요.';
+  }
+
+  /* ─────────────────────────── 방 키 확인 / 새 방 키 등록 (RPC) ─────────────────────────── */
+  function rpcUrl(cfg, name) {
+    return String((cfg && cfg.url) || '').replace(/\/+$/, '') + '/rest/v1/rpc/' + name;
+  }
+
+  function rpcHeaders(cfg, extra) {
+    return Object.assign({
+      apikey: cfg.anonKey,
+      Authorization: 'Bearer ' + cfg.anonKey,
+      'Content-Type': 'application/json'
+    }, extra || {});
+  }
+
+  /** 방 키가 그 방의 열쇠와 맞는지 서버에 확인합니다. (읽기 데이터 없음) */
+  function checkRoomKey(room, cfg, key) {
+    if (!isSupabaseConfigured(cfg)) return Promise.reject(new Error('Supabase 설정이 없어요.'));
+    return fetch(rpcUrl(cfg, 'has_room_access'), {
+      method: 'POST',
+      headers: rpcHeaders(cfg, { 'x-room-key': String(key || '') }),
+      body: JSON.stringify({ target_room: room })
+    }).then(function (res) {
+      if (!res.ok) {
+        return res.text().then(function (t) { throw new Error('방 키 확인 실패 (' + res.status + ') ' + t.slice(0, 140)); });
+      }
+      return res.json().then(function (v) { return v === true; });
+    });
+  }
+
+  /** 아직 키가 없는 새 방에만 방 키를 등록합니다. 성공하면 true. */
+  function registerRoomKey(room, cfg, key) {
+    if (!isSupabaseConfigured(cfg)) return Promise.reject(new Error('Supabase 설정이 없어요.'));
+    return fetch(rpcUrl(cfg, 'register_room_key'), {
+      method: 'POST',
+      headers: rpcHeaders(cfg),
+      body: JSON.stringify({ target_room: room, new_key: String(key || '') })
+    }).then(function (res) {
+      if (!res.ok) {
+        return res.text().then(function (t) { throw new Error('방 키 등록 실패 (' + res.status + ') ' + t.slice(0, 140)); });
+      }
+      return res.json().then(function (v) { return v === true; });
+    });
   }
 
   /* ─────────────────────────── Firebase 어댑터 (레거시, 선택) ─────────────────────────── */
@@ -529,6 +603,8 @@
     createLocalStore: createLocalStore,
     createSupabaseStore: createSupabaseStore,
     createFirebaseStore: createFirebaseStore,
+    checkRoomKey: checkRoomKey,
+    registerRoomKey: registerRoomKey,
     parseFirebaseConfig: parseFirebaseConfig,
     isFirebaseConfigured: isFirebaseConfigured,
     normalizeSupabaseConfig: normalizeSupabaseConfig,
