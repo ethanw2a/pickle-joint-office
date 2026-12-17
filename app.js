@@ -449,6 +449,8 @@
       (current.message || '') !== want.message;
     if (force || changed) {
       state.store.put(want).catch(function (err) {
+        // 연결이 막 시작된 순간(클라이언트 생성 전)의 요청은 조용히 넘어간다.
+        if (err && err.message === '아직 연결되지 않았어요.') return;
         toast(err && err.message ? err.message : '내 상태를 저장하지 못했어요.', 'warn');
       });
     }
